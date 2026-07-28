@@ -332,25 +332,21 @@ function endGame(room, stopperId = null) {
   });
 
   const winner = stopperId || game.playerIds.reduce((best, pid) =>
-    results[pid].total > results[best].total ? pid : best, game.playerIds[0]);
+    results[pid].score > results[best].score ? pid : best, game.playerIds[0]);
 
-  // ── 머니 정산 ────────────────────────────────────────────────────
+  // ── 머니 정산 (승자 점수 기준) ──────────────────────────────────
   const playerScores = {};
   const deltas = {};
   room.players.forEach(p => { playerScores[p.id] = p.money || 0; });
 
   game.playerIds.forEach(pid => {
     if (pid === winner) return;
-    const total = results[pid].total;
-    if (total > 0) {
-      const pay = total * 100; /* 1점 = 100원 */
-      const actualPay = Math.min(pay, playerScores[pid]);
-      playerScores[pid] -= actualPay;
-      playerScores[winner] += actualPay;
-      deltas[pid] = -actualPay;
-    } else {
-      deltas[pid] = 0;
-    }
+    const mult = results[pid].mult;
+    const pay = Math.floor(results[winner].score * 100 * mult);
+    const actualPay = Math.min(pay, playerScores[pid]);
+    playerScores[pid] -= actualPay;
+    playerScores[winner] += actualPay;
+    deltas[pid] = -actualPay;
   });
   deltas[winner] = playerScores[winner] - (room.players.find(p => p.id === winner)?.money || 0);
 
@@ -499,6 +495,9 @@ io.on('connection', socket => {
     const pid = game.playerIds[game.turnIdx];
     if (socket.id !== pid) return;
     if (game.phase !== 'play' && game.phase !== 'choose_field') return;
+    if (game.phase === 'choose_field' && cardId !== game.pendingHandCard?.id) {
+      return socket.emit('err', '선택 대기 중인 카드가 아닙니다.');
+    }
 
     const hand = game.hands[pid];
     const cardIdx = hand.findIndex(c => c.id === cardId);
@@ -542,7 +541,9 @@ io.on('connection', socket => {
 
     const deckCard = game.pendingDeckCard;
     const result = resolveCapture(deckCard, game.field, fieldChoiceId);
-    if (!result) return;
+    if (!result) {
+      return socket.emit('err', '잘못된 선택입니다.');
+    }
 
     game.captured[pid].push(...result.captured);
     game.field = result.field;
