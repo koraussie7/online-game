@@ -364,14 +364,14 @@ function endGame(room, stopperId = null) {
   const winner = stopperId || game.playerIds.reduce((best, pid) =>
     results[pid].score > results[best].score ? pid : best, game.playerIds[0]);
 
-  // ── 머니 정산 ────────────────────────────────────────────────────
+  // ── 머니 정산 (승자 점수 기준) ──────────────────────────────────
   const playerScores = {};
   const deltas = {};
   room.players.forEach(p => { playerScores[p.id] = p.money || 0; });
 
   game.playerIds.forEach(pid => {
     if (pid === winner) return;
-    const mult = results[pid].mult * (results[pid].matgoMult || 1);
+    const mult = results[pid].mult;
     const pay = Math.floor(results[winner].score * 100 * mult);
     const actualPay = Math.min(pay, playerScores[pid]);
     playerScores[pid] -= actualPay;
