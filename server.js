@@ -132,6 +132,12 @@ app.get('/api/me', authMiddleware, (req, res) => {
 // ─── Socket.io 인증 ─────────────────────────────────────────────────
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+  if (!token) {
+    socket.username = 'guest_' + Math.random().toString(36).substring(2, 7);
+    socket.userMoney = 10000000;
+    socket.isGuest = true;
+    return next();
+  }
   db = loadDB();
   const username = db.tokens[token];
   if (!username) return next(new Error('인증이 필요합니다.'));
@@ -229,7 +235,7 @@ function dealCards(playerIds) {
   return { hands, field, deck };
 }
 
-function calcScore(captured) {
+function calcScore(captured, room, pid) {
   const gwang    = captured.filter(c => c.type === 'gwang');
   const yeol     = captured.filter(c => c.type === 'yeolkkut');
   const ribbons  = captured.filter(c => c.type === 'ribbon');
@@ -269,7 +275,30 @@ function calcScore(captured) {
     score += breakdown.pi;
   }
 
+  // 쪽 점수 추가
+  if (room && room.game && room.game.jjotCount && room.game.jjotCount[pid]) {
+    score += room.game.jjotCount[pid];
+  }
   return { score, breakdown, counts: { gwang: gc, yeol: yeol.length, ribbon: ribbons.length, pi: piCount } };
+}
+
+// ─── 쪽 / 흔들기 체크 ────────────────────────────────────────────────
+function checkJjotShake(hand, field) {
+  const monthCount = {};
+  hand.forEach(c => { monthCount[c.month] = (monthCount[c.month] || 0) + 1; });
+  const result = { jjot: [], shake: [] };
+  Object.entries(monthCount).forEach(([monthStr, count]) => {
+    const month = parseInt(monthStr);
+    if (count >= 2) {
+      const fieldMatch = field.filter(c => c.month === month);
+      if (fieldMatch.length >= 1) {
+        result.jjot.push({ month, handCards: hand.filter(c => c.month === month).slice(0, 2), fieldCards: fieldMatch });
+      } else {
+        result.shake.push({ month, handCards: hand.filter(c => c.month === month).slice(0, 2) });
+      }
+    }
+  });
+  return result;
 }
 
 // ─── 상태 전송 ─────────────────────────────────────────────────────
@@ -287,7 +316,7 @@ function broadcast(room) {
     if (!sock) return;
 
     const scores = {};
-    game.playerIds.forEach(p => { scores[p] = calcScore(game.captured[p]); });
+    game.playerIds.forEach(p => { scores[p] = calcScore(game.captured[p], room, p); });
 
     sock.emit('game_state', {
       myId:            pid,
@@ -326,13 +355,14 @@ function endGame(room, stopperId = null) {
 
   const results = {};
   game.playerIds.forEach(pid => {
-    const { score, breakdown, counts } = calcScore(game.captured[pid]);
+    const { score, breakdown, counts } = calcScore(game.captured[pid], room, pid);
     const mult = Math.pow(2, game.goCount[pid]);
-    results[pid] = { score, total: score * mult, mult, breakdown, counts, goCount: game.goCount[pid] };
+    const matgoMult = room.mode === 'matgo' ? (score >= 14 ? 3 : score >= 7 ? 2 : 1) : 1;
+    results[pid] = { score, total: score * mult * matgoMult, mult, matgoMult, breakdown, counts, goCount: game.goCount[pid] };
   });
 
   const winner = stopperId || game.playerIds.reduce((best, pid) =>
-    results[pid].total > results[best].total ? pid : best, game.playerIds[0]);
+    results[pid].score > results[best].score ? pid : best, game.playerIds[0]);
 
   // ── 머니 정산 ────────────────────────────────────────────────────
   const playerScores = {};
@@ -341,16 +371,12 @@ function endGame(room, stopperId = null) {
 
   game.playerIds.forEach(pid => {
     if (pid === winner) return;
-    const total = results[pid].total;
-    if (total > 0) {
-      const pay = total * 100; /* 1점 = 100원 */
-      const actualPay = Math.min(pay, playerScores[pid]);
-      playerScores[pid] -= actualPay;
-      playerScores[winner] += actualPay;
-      deltas[pid] = -actualPay;
-    } else {
-      deltas[pid] = 0;
-    }
+    const mult = results[pid].mult * (results[pid].matgoMult || 1);
+    const pay = Math.floor(results[winner].score * 100 * mult);
+    const actualPay = Math.min(pay, playerScores[pid]);
+    playerScores[pid] -= actualPay;
+    playerScores[winner] += actualPay;
+    deltas[pid] = -actualPay;
   });
   deltas[winner] = playerScores[winner] - (room.players.find(p => p.id === winner)?.money || 0);
 
@@ -370,7 +396,17 @@ function endGame(room, stopperId = null) {
   });
   saveDB(db);
 
-  io.to(room.id).emit("game_over", { winner, nameMap, results, playerScores, deltas });
+
+  // ── 상금 지급 (prizePool) ──────────────────────────────────────────
+  if (room.prizePool > 0) {
+    db = loadDB();
+    const winnerSocket = io.sockets.sockets.get(winner);
+    if (winnerSocket && winnerSocket.username && db.users[winnerSocket.username]) {
+      db.users[winnerSocket.username].money += room.prizePool;
+      saveDB(db);
+    }
+  }
+  io.to(room.id).emit("game_over", { winner, nameMap, results, playerScores, deltas, mode: room.mode || 'gostop' });
 
   // 파산 체크
   const bankrupt = room.players.filter(p => p.money <= 0);
@@ -424,6 +460,9 @@ function broadcastRoomList() {
       id,
       playerCount: r.players.length,
       seedMoney: r.seedMoney,
+      entryFee: r.entryFee || 0,
+      prizePool: r.prizePool || 0,
+      mode: r.mode || 'gostop',
       hostName: r.players[0]?.name || '?'
     }));
   io.emit('room_list', { rooms: list });
@@ -433,8 +472,72 @@ function broadcastRoomList() {
 io.on('connection', socket => {
   console.log('접속:', socket.id, '유저:', socket.username);
 
-  socket.on("create_room", ({ name }) => {
-    const seed = 5000;
+
+  // ─── 쪽 / 흔들기 이벤트 ────────────────────────────────────────────
+  socket.on('check_actions', () => {
+    const room = rooms[socket.roomId];
+    if (!room || room.state !== 'playing' || !room.game) return;
+    const game = room.game;
+    const pid = socket.id;
+    if (pid !== game.playerIds[game.turnIdx]) return;
+    if (game.phase !== 'play') return;
+    const possible = checkJjotShake(game.hands[pid], game.field);
+    socket.emit('available_actions', { jjot: possible.jjot, shake: possible.shake });
+  });
+
+  socket.on('jjot', ({ month }) => {
+    const room = rooms[socket.roomId];
+    if (!room || room.state !== 'playing' || !room.game) return;
+    const game = room.game;
+    const pid = socket.id;
+    if (pid !== game.playerIds[game.turnIdx]) return;
+    if (game.phase !== 'play') return;
+    const hand = game.hands[pid];
+    const handMatches = hand.filter(c => c.month === month);
+    if (handMatches.length < 2) return socket.emit('err', '쪽을 할 수 없습니다.');
+    const fieldMatches = game.field.filter(c => c.month === month);
+    if (fieldMatches.length < 1) return socket.emit('err', '필드에 같은 월 카드가 없습니다.');
+    const rmCards = handMatches.slice(0, 2);
+    rmCards.forEach(c => { const idx = hand.findIndex(h => h.id === c.id); if (idx >= 0) hand.splice(idx, 1); });
+    const fieldCard = fieldMatches[0];
+    game.field = game.field.filter(c => c.id !== fieldCard.id);
+    game.captured[pid].push(...rmCards, fieldCard);
+    game.jjotCount = game.jjotCount || {};
+    game.jjotCount[pid] = (game.jjotCount[pid] || 0) + 3;
+    io.to(room.id).emit('chat', { system: true, msg: `🃏 ${socket.playerName}이(가) 쪽! (${month}월 3점 획득!)` });
+    game.lastPlay = { jjot: true, month };
+    game.phase = 'deck';
+    game.pendingHandCard = null;
+    processDeckCard(room, pid);
+  });
+
+  socket.on('shake', ({ month }) => {
+    const room = rooms[socket.roomId];
+    if (!room || room.state !== 'playing' || !room.game) return;
+    const game = room.game;
+    const pid = socket.id;
+    if (pid !== game.playerIds[game.turnIdx]) return;
+    if (game.phase !== 'play') return;
+    const hand = game.hands[pid];
+    const handMatches = hand.filter(c => c.month === month);
+    if (handMatches.length < 2) return socket.emit('err', '흔들기를 할 수 없습니다.');
+    game.shaken = game.shaken || {};
+    if (!game.shaken[pid]) game.shaken[pid] = [];
+    game.shaken[pid].push(month);
+    const otherPlayers = room.players.filter(p => p.id !== pid);
+    otherPlayers.forEach(p => {
+      const sock = io.sockets.sockets.get(p.id);
+      if (sock) sock.emit('opponent_shake', { name: socket.playerName, month });
+    });
+    io.to(room.id).emit('chat', { system: true, msg: `👋 ${socket.playerName}이(가) 흔들었다! (${month}월)` });
+    socket.emit('chat', { system: true, msg: `👋 ${month}월을 흔들었습니다!` });
+    nextTurn(room);
+    broadcast(room);
+  });
+
+  socket.on("create_room", ({ name, seedMoney, entryFee, mode }) => {
+  const seed = Math.min(Math.max(parseInt(seedMoney) || 1000, 100), 999999);
+  const fee = Math.min(Math.max(parseInt(entryFee) || 0, 0), 1000000);
     const roomId = Math.floor(1000 + Math.random() * 9000).toString();
     rooms[roomId] = {
       id: roomId,
@@ -442,17 +545,29 @@ io.on('connection', socket => {
       state: "waiting",
       game: null,
       seedMoney: seed,
+      entryFee: fee,
+      prizePool: 0,
+      mode: mode || 'gostop',
     };
     socket.join(roomId);
     socket.roomId = roomId;
     socket.playerName = name;
-    socket.emit("room_ready", { roomId, players: rooms[roomId].players, isHost: true, seedMoney: seed });
+    socket.emit("room_ready", { roomId, players: rooms[roomId].players, isHost: true, seedMoney: seed, entryFee: fee, prizePool: 0, mode: mode || 'gostop' });
     broadcastRoomList();
   });
 
   socket.on('join_room', ({ roomId, name }) => {
-    const room = rooms[roomId];
-    if (!room)                   return socket.emit('err', '방을 찾을 수 없습니다.');
+    const room = rooms[roomId];    if (!room) return socket.emit('err', '방을 찾을 수 없습니다.');
+  // 입장료 확인
+  if (room.entryFee > 0) {
+    db = loadDB();
+    const joiner = db.users[socket.username];
+    if (!joiner) return socket.emit('err', '로그인이 필요합니다.');
+    if (joiner.money < room.entryFee) return socket.emit('err', '잔액이 부족합니다. (필요: ' + room.entryFee.toLocaleString() + '원)');
+    joiner.money -= room.entryFee;
+    room.prizePool += room.entryFee;
+    saveDB(db);
+  }
     if (room.state !== 'waiting') return socket.emit('err', '이미 진행 중인 게임입니다.');
     if (room.players.length >= 4) return socket.emit('err', '방이 가득 찼습니다.');
 
@@ -462,7 +577,7 @@ io.on('connection', socket => {
     socket.playerName = name;
 
     io.to(roomId).emit('player_joined', { players: room.players });
-    socket.emit('room_ready', { roomId, players: room.players, isHost: false, seedMoney: room.seedMoney });
+    socket.emit('room_ready', { roomId, players: room.players, isHost: false, seedMoney: room.seedMoney, entryFee: room.entryFee, prizePool: room.prizePool, mode: room.mode });
     broadcastRoomList();
   });
 
@@ -484,6 +599,9 @@ io.on('connection', socket => {
       turnIdx:         0,
       phase:           'play',
       pendingHandCard: null,
+      mode: room.mode || 'gostop',
+      entryFee: room.entryFee || 0,
+      prizePool: room.prizePool || 0,
       lastPlay:        null,
     };
 
@@ -499,6 +617,9 @@ io.on('connection', socket => {
     const pid = game.playerIds[game.turnIdx];
     if (socket.id !== pid) return;
     if (game.phase !== 'play' && game.phase !== 'choose_field') return;
+    if (game.phase === 'choose_field' && cardId !== game.pendingHandCard?.id) {
+      return socket.emit('err', '선택 대기 중인 카드가 아닙니다.');
+    }
 
     const hand = game.hands[pid];
     const cardIdx = hand.findIndex(c => c.id === cardId);
@@ -542,7 +663,9 @@ io.on('connection', socket => {
 
     const deckCard = game.pendingDeckCard;
     const result = resolveCapture(deckCard, game.field, fieldChoiceId);
-    if (!result) return;
+    if (!result) {
+      return socket.emit('err', '잘못된 선택입니다.');
+    }
 
     game.captured[pid].push(...result.captured);
     game.field = result.field;
@@ -581,6 +704,18 @@ io.on('connection', socket => {
 
   socket.on('disconnect', () => {
     const room = rooms[socket.roomId];
+    // 입장료 환불 (게임 시작 전 나간 경우)
+    if (room && room.state === 'waiting') {
+      const leavingPlayer = room.players.find(p => p.id === socket.id);
+      if (leavingPlayer && room.entryFee > 0) {
+        db = loadDB();
+        if (db.users[socket.username]) {
+          db.users[socket.username].money += room.entryFee;
+          room.prizePool -= room.entryFee;
+          saveDB(db);
+        }
+      }
+    }
     if (!room) return;
     room.players = room.players.filter(p => p.id !== socket.id);
     if (room.players.length === 0) {
@@ -635,8 +770,20 @@ function processDeckCard(room, pid) {
 function afterDeckCard(room, pid) {
   const game = room.game;
   const allEmpty = game.playerIds.every(p => game.hands[p].length === 0);
-  const { score } = calcScore(game.captured[pid]);
+  const { score } = calcScore(game.captured[pid], room, pid);
 
+  // 맞고 모드: 3점 이상이면 자동 종료, 아니면 계속 진행
+  if (room.mode === 'matgo') {
+    if (score >= 3) {
+      endGame(room, pid);
+    } else if (allEmpty || game.deck.length === 0) {
+      endGame(room);
+    } else {
+      nextTurn(room);
+      broadcast(room);
+    }
+    return;
+  }
   if (score >= 3 && !allEmpty) {
     game.phase = 'go_stop';
     broadcast(room);

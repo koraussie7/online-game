@@ -300,6 +300,11 @@ body {
 .overlay-title { font-size: 1.4rem; font-weight: bold; color: var(--gold); }
 .overlay-sub   { color: #ccc; font-size: .95rem; }
 .btn-group { display: flex; gap: 10px; }
+.btn-jjot  { flex:1; background:#906030; color:#fff; font-size:1rem; padding:14px; border-radius:12px; border:none; font-weight:bold; min-height:48px; cursor:pointer; display:none; }
+.btn-jjot:active { opacity:.8; }
+.btn-shake { flex:1; background:#308060; color:#fff; font-size:1rem; padding:14px; border-radius:12px; border:none; font-weight:bold; min-height:48px; cursor:pointer; display:none; }
+.btn-shake:active { opacity:.8; }
+
 .btn-go   { flex: 1; background: #b83018; color: #fff; font-size: 1.1rem; padding: 16px; border-radius: 12px; border: none; font-weight: bold; min-height: 56px; cursor: pointer; }
 .btn-stop { flex: 1; background: #183878; color: #fff; font-size: 1.1rem; padding: 16px; border-radius: 12px; border: none; font-weight: bold; min-height: 56px; cursor: pointer; }
 .btn-go:active   { opacity: .8; }
@@ -518,7 +523,7 @@ body {
 
 <!-- ══ LOBBY ══ -->
 <!-- ══ SPLASH / LOGIN ══ -->
-<div id="s-login" class="screen" style="display:flex">
+<div id="s-login" class="screen active">
   <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;width:100%;padding:24px 20px;background:radial-gradient(ellipse at center,#1e6b32 0%,#0d3018 100%)">
     <div style="background:rgba(0,0,0,.5);border:2px solid #4a8a4a;border-radius:16px;padding:24px 20px;width:100%;max-width:400px;display:flex;flex-direction:column;gap:12px">
       <div style="text-align:center;font-size:2.5rem;margin-bottom:4px">🎴</div>
@@ -531,6 +536,7 @@ body {
         <label style="font-size:.85rem;color:#aaa">비밀번호</label>
         <input id="login-password" type="password" placeholder="비밀번호 입력" autocomplete="current-password" style="padding:14px 16px;border-radius:10px;border:1px solid #4a8a4a;background:#0a2010;color:#eee;font-size:1rem;width:100%;margin-bottom:4px">
         <button class="btn btn-primary" onclick="doLogin()" style="width:100%;margin-top:4px">로그인</button>
+        <button class="btn btn-secondary" onclick="guestLogin()" style="width:100%;margin-top:8px;background:#2a6a3a;border:1px solid #4a8a4a;color:#ccc">게스트로 입장 🎮</button>
         <div style="text-align:center;margin-top:10px;font-size:.85rem">
           계정이 없으신가요? <a href="#" onclick="showRegister()" style="color:var(--gold)">회원가입</a>
         </div>
@@ -558,7 +564,7 @@ body {
   </div>
 </div>
 
-<div id="s-lobby" class="screen" style="display:none">
+<div id="s-lobby" class="screen">
   <div class="lobby-header">
     <div class="lobby-emoji">🎴</div>
     <div class="lobby-title-text">온라인 고스톱</div>
@@ -579,6 +585,7 @@ body {
     <label>시드머니 <span style="font-size:.75rem;color:#666">(방 만들기 시 설정)</span></label>
     <div class="score-row">
       <input id="inp-seed" type="number" value="5000" min="100" step="100" inputmode="numeric">
+    </div>    <div class="score-row" style="margin-top:6px">      <input id="inp-entryfee" type="number" value="0" min="0" max="1000000" step="1000" inputmode="numeric" style="width:80px">      <span>입장료 (0=무료)</span>    </div>    <div class="score-row" style="margin-top:6px">      <select id="inp-mode" style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid #444;background:#2a2a2a;color:#fff">        <option value="gostop">🃏 고스톱</option>        <option value="matgo">🎯 맞고</option>      </select>      <span>모드</span>
       <span>원</span>
     </div>
     <button class="btn btn-primary" onclick="createRoom()">방 만들기</button>
@@ -605,6 +612,9 @@ body {
     <div class="room-code" id="room-code-display">────</div>
     <div style="text-align:center;font-size:.8rem;color:#888">이 코드를 친구에게 알려주세요</div>
     <div style="text-align:center;font-size:.8rem;color:var(--gold)">시드머니: <span id="room-seed-money">-</span>원</div>
+    <div id="mode-display" style="text-align:center;font-size:.85rem;color:var(--gold);margin-top:2px">    🎮 <span id="room-mode-label">고스톱</span>  </div>  <div id="entry-fee-display" style="text-align:center;font-size:.8rem;color:var(--gold);display:none">
+      💰 입장료: <span id="room-entry-fee">0</span>원 · 상금 풀: <span id="room-prize-pool">0</span>원
+    </div>
     <hr class="divider">
     <div style="font-size:.85rem;color:#aaa">참가자 (<span id="player-count">0</span>/4명)</div>
     <ul class="player-list" id="player-list"></ul>
@@ -672,6 +682,10 @@ body {
     <div class="overlay-title">🔥 고스톱 결정!</div>
     <div class="overlay-sub" id="gostop-msg"></div>
     <div class="btn-group">
+    <div style="display:flex;gap:6px;margin-bottom:6px">
+      <button class="btn-jjot" id="btn-jjot" onclick="doJjot()" style="display:none">🃏 쪽</button>
+      <button class="btn-shake" id="btn-shake" onclick="doShake()" style="display:none">👋 흔들기</button>
+    </div>
       <button class="btn-go"   onclick="decide('go')">고! 🔥</button>
       <button class="btn-stop" onclick="decide('stop')">스톱 ✋</button>
     </div>
@@ -756,6 +770,17 @@ function showLogin() {
   const err = document.getElementById('auth-err');
   err.textContent = '';
   err.className = 'err-msg';
+}
+
+function guestLogin() {
+  if (socket.connected) socket.disconnect();
+  socket.auth = { token: "" };
+  socket.connect();
+  // 게스트 로그인 - 회원가입 없이 바로 입장
+  localStorage.removeItem('gostop_token');
+  localStorage.removeItem('gostop_username');
+  localStorage.removeItem('gostop_money');
+  show('s-lobby');
 }
 
 async function doLogin() {
@@ -1209,6 +1234,7 @@ function connectSocket(token) {
   if (!socket.connected) {
     socket.connect();
   }
+}
 
 
 function show(id) {
@@ -1230,8 +1256,32 @@ function toggleChat() {
 function createRoom() {
   const n = document.getElementById('inp-name').value.trim();
   const s = parseInt(document.getElementById("inp-seed").value) || 5000;
+  const f = parseInt(document.getElementById("inp-entryfee").value) || 0;
   if (!n) return lobbyErr('이름을 입력하세요.');
-  socket.emit('create_room', { name: n });
+  socket.emit('create_room', { name: n, seedMoney: s, entryFee: f, mode: document.getElementById('inp-mode').value });
+}
+
+function doJjot() {
+  const btn = document.getElementById('btn-jjot');
+  if (btn && btn._action) {
+    socket.emit('jjot', { month: btn._action.month });
+    btn.style.display = 'none';
+    btn._action = null;
+  }
+}
+
+function doShake() {
+  const btn = document.getElementById('btn-shake');
+  if (btn && btn._action) {
+    socket.emit('shake', { month: btn._action.month });
+    btn.style.display = 'none';
+    btn._action = null;
+  }
+}
+
+// 게임 상태 받을 때 쪽/흔들기 체크 요청
+function checkActions() {
+  socket.emit('check_actions');
 }
 function joinRoom() {
   const n = document.getElementById('inp-name').value.trim();
@@ -1321,6 +1371,16 @@ function renderFirstDraw(cardIds, playerIds, nameMap, playerScores) {
 
 // ── 소켓 이벤트 ──────────────────────────────────────────────────────
 socket.on('room_ready', d => {
+  // 입장료/상금 표시
+  const modeDisplay = document.getElementById('mode-display');  if (modeDisplay) {    const label = d.mode === 'matgo' ? '🎯 맞고' : '🃏 고스톱';    document.getElementById('room-mode-label').textContent = label;    modeDisplay.style.display = 'block';  }
+  const entryFeeDisplay = document.getElementById('entry-fee-display');
+  if (d.entryFee && d.entryFee > 0) {
+    entryFeeDisplay.style.display = 'block';
+    document.getElementById('room-entry-fee').textContent = d.entryFee.toLocaleString();
+    document.getElementById('room-prize-pool').textContent = (d.prizePool || 0).toLocaleString();
+  } else {
+    entryFeeDisplay.style.display = 'none';
+  }
   document.getElementById('room-code-display').textContent = d.roomId;
   document.getElementById("room-seed-money").textContent = d.seedMoney;
   renderPlayers(d.players);
@@ -1360,7 +1420,7 @@ socket.on('room_list', ({ rooms }) => {
     item.innerHTML = `
       <div>
         <div class="room-list-code">${r.roomId}</div>
-        <div class="room-list-info">${r.playerCount}명 참가 중 · 시드머니 ${r.seedMoney}원</div>
+        <div class="room-list-info">${r.playerCount}명 · ${r.mode === 'matgo' ? '🎯맞고' : '🃏고스톱'} · 시드머니 ${r.seedMoney}원</div>
       </div>
       <button class="btn-join-room" onclick="quickJoin('${r.roomId}')">참가 →</button>`;
     el.appendChild(item);
@@ -1459,7 +1519,7 @@ socket.on('game_state', state => {
       // 내 플레이: 즉시 렌더, 내 미스 패에만 glow
       skipNextAnim = false;
       if (lp.handCaptured.length === 0) missGlowIds.add(lp.handCard.id);
-      renderAll(state);
+      renderAll(state); checkActions();
     } else {
       // 상대 플레이: 바닥에 카드 겹쳐 보여주는 애니메이션
       showFieldPlay(lp, state, state.nameMap, prevPlayerId);
@@ -1471,7 +1531,7 @@ socket.on('game_state', state => {
     } else {
       skipNextAnim = false;
     }
-    renderAll(state);
+    renderAll(state); checkActions();
   }
 
   // 국화(id:32) 보유 중인데 아직 선택 안 했으면 팝업 표시 (안전장치)
@@ -2068,6 +2128,32 @@ function doPlay(card, fid) {
   }
   socket.emit('play_card', { cardId: card.id, fieldChoiceId: fid });
 }
+
+
+// ── 쪽/흔들기 가능한 액션 핸들러 ──────────────────────────────────
+socket.on('available_actions', ({ jjot, shake }) => {
+  const jBtn = document.getElementById('btn-jjot');
+  const sBtn = document.getElementById('btn-shake');
+  if (!jBtn || !sBtn) return;
+  if (jjot && jjot.length > 0) {
+    jBtn.style.display = '';
+    jBtn._action = jjot[0];
+    jBtn.textContent = '🃏 쪽 (' + jjot[0].month + '월) ' + jjot.length + '개';
+  } else {
+    jBtn.style.display = 'none';
+  }
+  if (shake && shake.length > 0) {
+    sBtn.style.display = '';
+    sBtn._action = shake[0];
+    sBtn.textContent = '👋 흔들기 (' + shake[0].month + '월) ' + shake.length + '개';
+  } else {
+    sBtn.style.display = 'none';
+  }
+});
+
+socket.on('opponent_shake', ({ name, month }) => {
+  showToast('👋 ' + name + '이(가) ' + month + '월을 흔들었습니다!', 2000);
+});
 
 function decide(d) {
   document.getElementById('ov-gostop').classList.remove('active');
